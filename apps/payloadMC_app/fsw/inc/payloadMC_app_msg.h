@@ -37,6 +37,17 @@ typedef struct
 {
     CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
 } PAYLOADMC_APP_SendHkCmd_t;
+/*
+** Ground command codes on PAYLOADMC_CMD_MID (function code in the command header)
+*/
+#define PAYLOADMC_NOOP_CC          0  /**< \brief No-op: increments CmdCounter, logs an event */
+#define PAYLOADMC_CAPTURE_SET_CC   1  /**< \brief Send "capture set N" (0xA9) to the Payload card */
+
+/** PAYLOADMC_CAPTURE_SET_CC: no arguments, the OBC assigns the set ID */
+typedef struct
+{
+    CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
+} PAYLOADMC_CaptureSetCmd_t;
 
 /* Number of uint8 telemetry readings reported by the Payload hardware over CAN */
 #define PAYLOADMC_NUM_READINGS  20
