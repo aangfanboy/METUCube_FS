@@ -46,5 +46,9 @@
 
 /** Per-camera static IP addresses (set via MVS), index = camera number 0..3 */
 #define PAYLOADMC_CAM_IPS { "192.168.1.11", "192.168.1.12", "192.168.1.13", "192.168.1.14" }
+/* CAN priority for OBC -> Payload interface commands (payload_if.h).
+ * 2-bit field: 0 = Critical, 1 = High, 2 = Medium, 3 = Low.
+ * "Capture" is time critical, so High instead of the HK priority (3). */
+#define PAYLOADMC_PL_CMD_CAN_PRIORITY           0x01
 
 #endif /* PAYLOADMC_CONFIG_H */
