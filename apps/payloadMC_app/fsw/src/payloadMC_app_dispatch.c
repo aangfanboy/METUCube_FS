@@ -37,6 +37,20 @@ static void PAYLOADMC_ProcessGroundCmd(const CFE_SB_Buffer_t *SBBufPtr)
             PAYLOADMC_CaptureSetCmd();
             break;
 
+        
+        case PAYLOADMC_STATUS_QUERY_CC:
+            if (ActualLength != sizeof(PAYLOADMC_StatusQueryCmd_t))
+            {
+                CFE_EVS_SendEvent(PAYLOADMC_CMD_ERR_EID, CFE_EVS_EventType_ERROR,
+                                  "PAYLOADMC: STATUS_QUERY bad length %lu, expected %lu",
+                                  (unsigned long)ActualLength,
+                                  (unsigned long)sizeof(PAYLOADMC_StatusQueryCmd_t));
+                PAYLOADMC_AppData.ErrCounter++;
+                break;
+            }
+            PAYLOADMC_StatusQueryCmd();
+            break;
+
         default:
             CFE_EVS_SendEvent(PAYLOADMC_CMD_ERR_EID, CFE_EVS_EventType_ERROR,
                               "PAYLOADMC: unknown command code %u", (unsigned int)CommandCode);
