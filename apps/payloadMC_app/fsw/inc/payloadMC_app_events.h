@@ -214,5 +214,10 @@
 
 // PayloadMC Application Critical Event IDs
 // -----------------------------------------
+/* Payload card interface (payload_if.h) */
+#define PAYLOADMC_PL_SET_READY_EID          103  // Payload: set N ready (info)
+#define PAYLOADMC_PL_STATUS_EID             104  // Payload: status / boot notice (info)
+#define PAYLOADMC_PL_ERROR_EID              212  // Payload reported an error
+#define PAYLOADMC_PL_MSG_LEN_ERR_EID        213  // Payload message shorter than expected
 
 #endif /* PAYLOADMC_EVENTS_H */
