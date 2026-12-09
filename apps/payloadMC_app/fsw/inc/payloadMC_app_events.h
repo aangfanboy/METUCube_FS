@@ -220,4 +220,8 @@
 #define PAYLOADMC_PL_ERROR_EID              212  // Payload reported an error
 #define PAYLOADMC_PL_MSG_LEN_ERR_EID        213  // Payload message shorter than expected
 
+#define PAYLOADMC_PL_CAPTURE_SENT_EID       105  // OBC -> Payload: capture command sent (info)
+#define PAYLOADMC_PL_CAN_SEND_ERR_EID       214  // OBC -> Payload: CAN request could not be sent to CANIOMC
+#define PAYLOADMC_CMD_ERR_EID               215  // Ground command: unknown code or wrong length
+
 #endif /* PAYLOADMC_EVENTS_H */
