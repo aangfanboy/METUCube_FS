@@ -9,15 +9,120 @@
 #include <string.h>
 
 /*
-** All three messages arrive as a CANIOMC_RouteTriggerPkt_t. Payload[] is a
-** plain byte array, so the struct is copied out with memcpy (no direct cast:
-** the bytes are not aligned for uint32 access).
+** All three Payload -> OBC messages arrive as a CANIOMC_RouteTriggerPkt_t.
+** Payload[] is a plain byte array, so the struct is copied out with memcpy
+** (no direct cast: the bytes are not aligned for uint32 access).
 */
+
+/* ------------------------------------------------------------------ */
+/* Set table                                                           */
+/* ------------------------------------------------------------------ */
+
+/* Only the PayloadMC main task touches this table for now. When the writer
+ * child task is added (3d) every access must go through a mutex. */
+static PAYLOADMC_SetEntry_t PAYLOADMC_SetTable[PAYLOADMC_SET_TABLE_SIZE];
+
+static const char *PAYLOADMC_SetStateName(uint8 State)
+{
+    switch (State)
+    {
+        case PAYLOADMC_SET_FREE:      return "FREE";
+        case PAYLOADMC_SET_REQUESTED: return "REQUESTED";
+        case PAYLOADMC_SET_READY:     return "READY";
+        case PAYLOADMC_SET_FETCHING:  return "FETCHING";
+        case PAYLOADMC_SET_DONE:      return "DONE";
+        case PAYLOADMC_SET_LOST:      return "LOST";
+        default:                      return "?";
+    }
+}
+
+/* REQUESTED / READY / FETCHING: the set still exists (or should) on the Payload card */
+static bool PAYLOADMC_SetIsOpen(const PAYLOADMC_SetEntry_t *Entry)
+{
+    return (Entry->State == PAYLOADMC_SET_REQUESTED) || (Entry->State == PAYLOADMC_SET_READY) ||
+           (Entry->State == PAYLOADMC_SET_FETCHING);
+}
+
+static PAYLOADMC_SetEntry_t *PAYLOADMC_FindSet(uint32 SetId)
+{
+    uint32 i;
+
+    for (i = 0; i < PAYLOADMC_SET_TABLE_SIZE; i++)
+    {
+        if (PAYLOADMC_SetTable[i].State != PAYLOADMC_SET_FREE && PAYLOADMC_SetTable[i].SetId == SetId)
+        {
+            return &PAYLOADMC_SetTable[i];
+        }
+    }
+
+    return NULL;
+}
+
+/*
+** Pick a slot for a new set: a FREE slot if there is one, otherwise the
+** DONE/LOST entry with the oldest state change. Returns NULL if every slot
+** holds an open set (REQUESTED / READY / FETCHING).
+*/
+static PAYLOADMC_SetEntry_t *PAYLOADMC_AllocSet(void)
+{
+    PAYLOADMC_SetEntry_t *Oldest = NULL;
+    uint32                i;
+
+    for (i = 0; i < PAYLOADMC_SET_TABLE_SIZE; i++)
+    {
+        PAYLOADMC_SetEntry_t *Entry = &PAYLOADMC_SetTable[i];
+
+        if (Entry->State == PAYLOADMC_SET_FREE)
+        {
+            return Entry;
+        }
+
+        if (!PAYLOADMC_SetIsOpen(Entry) && (Oldest == NULL || Entry->StateTime < Oldest->StateTime))
+        {
+            Oldest = Entry;
+        }
+    }
+
+    return Oldest;
+}
+
+static void PAYLOADMC_SetSetState(PAYLOADMC_SetEntry_t *Entry, PAYLOADMC_SetState_t NewState)
+{
+    Entry->State     = (uint8)NewState;
+    Entry->StateTime = CFE_TIME_GetTime().Seconds;
+}
+
+/* Start a new entry in Slot for SetId (Slot comes from PAYLOADMC_AllocSet) */
+static void PAYLOADMC_InitSet(PAYLOADMC_SetEntry_t *Slot, uint32 SetId, PAYLOADMC_SetState_t State)
+{
+    memset(Slot, 0, sizeof(*Slot));
+    Slot->SetId = SetId;
+    PAYLOADMC_SetSetState(Slot, State);
+}
+
+/* Keep NextSetId ahead of every ID the Payload card reports (matters after an OBC reboot) */
+static void PAYLOADMC_SeenSetId(uint32 SetId)
+{
+    if (SetId >= PAYLOADMC_AppData.NextSetId)
+    {
+        PAYLOADMC_AppData.NextSetId = SetId + 1;
+    }
+}
+
+void PAYLOADMC_SetTableInit(void)
+{
+    memset(PAYLOADMC_SetTable, 0, sizeof(PAYLOADMC_SetTable));
+}
+
+/* ------------------------------------------------------------------ */
+/* Payload -> OBC                                                      */
+/* ------------------------------------------------------------------ */
 
 void PAYLOADMC_HandleSetReady(const CFE_SB_Buffer_t *SBBufPtr)
 {
     const CANIOMC_RouteTriggerPkt_t *Pkt = (const CANIOMC_RouteTriggerPkt_t *)SBBufPtr;
     PayloadIf_SetReady_t             Msg;
+    PAYLOADMC_SetEntry_t            *Entry;
 
     if (Pkt->PayloadLen < sizeof(Msg))
     {
@@ -32,19 +137,66 @@ void PAYLOADMC_HandleSetReady(const CFE_SB_Buffer_t *SBBufPtr)
 
     /* Any message from the Payload card proves it is alive */
     PAYLOADMC_AppData.PayloadMissCount = 0;
+    PAYLOADMC_SeenSetId(Msg.SetId);
 
-    /* 3a: log only. 3c will record the set; 3d will fetch it over Ethernet. */
     CFE_EVS_SendEvent(PAYLOADMC_PL_SET_READY_EID, CFE_EVS_EventType_INFORMATION,
                       "PAYLOADMC: set %lu ready, mask=0x%X, size=%lu/%lu/%lu/%lu",
                       (unsigned long)Msg.SetId, (unsigned int)Msg.OkMask,
                       (unsigned long)Msg.Size[0], (unsigned long)Msg.Size[1],
                       (unsigned long)Msg.Size[2], (unsigned long)Msg.Size[3]);
+
+    Entry = PAYLOADMC_FindSet(Msg.SetId);
+
+    if (Entry == NULL)
+    {
+        /* Not in the table, e.g. the OBC rebooted after sending "capture".
+         * The images are on the Payload card, so take the set over. */
+        Entry = PAYLOADMC_AllocSet();
+        if (Entry == NULL)
+        {
+            CFE_EVS_SendEvent(PAYLOADMC_PL_SET_TABLE_FULL_EID, CFE_EVS_EventType_ERROR,
+                              "PAYLOADMC: set table full, set %lu ready but not recorded",
+                              (unsigned long)Msg.SetId);
+            PAYLOADMC_AppData.ErrCounter++;
+            return;
+        }
+        PAYLOADMC_InitSet(Entry, Msg.SetId, PAYLOADMC_SET_READY);
+        CFE_EVS_SendEvent(PAYLOADMC_PL_SET_UPDATE_EID, CFE_EVS_EventType_INFORMATION,
+                          "PAYLOADMC: set %lu was not in table, added as READY", (unsigned long)Msg.SetId);
+    }
+    else if (Entry->State == PAYLOADMC_SET_FETCHING || Entry->State == PAYLOADMC_SET_DONE)
+    {
+        /* Duplicate "ready" for a set already being fetched or finished: nothing to do */
+        CFE_EVS_SendEvent(PAYLOADMC_PL_SET_UPDATE_EID, CFE_EVS_EventType_DEBUG,
+                          "PAYLOADMC: set %lu ready ignored, state %s",
+                          (unsigned long)Msg.SetId, PAYLOADMC_SetStateName(Entry->State));
+        return;
+    }
+    else
+    {
+        /* REQUESTED (normal case), READY (duplicate) or LOST (payload has it after all) */
+        PAYLOADMC_SetSetState(Entry, PAYLOADMC_SET_READY);
+    }
+
+    Entry->OkMask   = Msg.OkMask;
+    Entry->HaveInfo = 1;
+    memcpy(Entry->Size, Msg.Size, sizeof(Entry->Size));
+    memcpy(Entry->Crc32, Msg.Crc32, sizeof(Entry->Crc32));
+
+    if (Msg.OkMask == 0)
+    {
+        /* Kept as READY: the writer task (3d) sends "received" without fetching,
+         * so the Payload card frees the slot. */
+        CFE_EVS_SendEvent(PAYLOADMC_PL_ERROR_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC: set %lu ready but no camera captured", (unsigned long)Msg.SetId);
+    }
 }
 
 void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr)
 {
     const CANIOMC_RouteTriggerPkt_t *Pkt = (const CANIOMC_RouteTriggerPkt_t *)SBBufPtr;
     PayloadIf_Error_t                Msg;
+    PAYLOADMC_SetEntry_t            *Entry;
 
     if (Pkt->PayloadLen < sizeof(Msg))
     {
@@ -59,10 +211,35 @@ void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr)
 
     PAYLOADMC_AppData.PayloadMissCount = 0;
 
-    /* 3a: log only. Step 4 adds the reaction (retry / give up) per error code. */
     CFE_EVS_SendEvent(PAYLOADMC_PL_ERROR_EID, CFE_EVS_EventType_ERROR,
                       "PAYLOADMC: payload error 0x%02X for set %lu",
                       (unsigned int)Msg.ErrorCode, (unsigned long)Msg.SetId);
+
+    Entry = PAYLOADMC_FindSet(Msg.SetId);
+    if (Entry == NULL)
+    {
+        return;
+    }
+
+    switch (Msg.ErrorCode)
+    {
+        case PAYLOAD_IF_ERR_RAM_FULL:      /* capture refused, nothing was stored */
+        case PAYLOAD_IF_ERR_NO_CAMERA:     /* capture failed on every camera      */
+        case PAYLOAD_IF_ERR_SET_NOT_FOUND: /* payload does not have this set      */
+            if (PAYLOADMC_SetIsOpen(Entry))
+            {
+                PAYLOADMC_SetSetState(Entry, PAYLOADMC_SET_LOST);
+                CFE_EVS_SendEvent(PAYLOADMC_PL_SET_UPDATE_EID, CFE_EVS_EventType_INFORMATION,
+                                  "PAYLOADMC: set %lu marked LOST", (unsigned long)Msg.SetId);
+            }
+            break;
+
+        case PAYLOAD_IF_ERR_XFER_FAILED:
+            /* Set is still on the Payload card: state unchanged.
+             * The writer task (3d) and Step 4 decide whether to retry. */
+        default:
+            break;
+    }
 }
 
 void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
@@ -70,6 +247,13 @@ void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
     const CANIOMC_RouteTriggerPkt_t *Pkt = (const CANIOMC_RouteTriggerPkt_t *)SBBufPtr;
     PayloadIf_Status_t               Msg;
     size_t                           MinLen;
+    uint32                           i;
+    uint32                           j;
+    uint32                           LostCount  = 0;
+    uint32                           AddedCount = 0;
+    uint32                           Declared;     /* SetCount as sent by the payload */
+    uint32                           Arrived;      /* set IDs that actually fit in the message */
+    bool                             ListComplete;
 
     /* Status is variable length: 2 header bytes + 4 bytes per reported set */
     MinLen = offsetof(PayloadIf_Status_t, SetIds);
@@ -85,24 +269,117 @@ void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
     memset(&Msg, 0, sizeof(Msg));
     memcpy(&Msg, Pkt->Payload, (Pkt->PayloadLen < sizeof(Msg)) ? Pkt->PayloadLen : sizeof(Msg));
 
-    if (Msg.SetCount > PAYLOAD_IF_MAX_SETS_REPORTED)
+    /* Use only the IDs that really arrived (at most PAYLOAD_IF_MAX_SETS_REPORTED).
+     * If the payload holds more than that, the list is incomplete: a set missing
+     * from it may still be on the card, so nothing is marked LOST below. */
+    Declared = Msg.SetCount;
+    Arrived  = (uint32)(Pkt->PayloadLen - MinLen) / sizeof(uint32);
+    if (Arrived > PAYLOAD_IF_MAX_SETS_REPORTED)
     {
-        Msg.SetCount = PAYLOAD_IF_MAX_SETS_REPORTED;
+        Arrived = PAYLOAD_IF_MAX_SETS_REPORTED;
     }
+    if (Msg.SetCount > Arrived)
+    {
+        Msg.SetCount = (uint8)Arrived;
+    }
+    ListComplete = (Msg.SetCount == Declared);
 
     PAYLOADMC_AppData.PayloadMissCount = 0;
 
-    /* 3a: log only. 3c will compare this list with the OBC's own set table. */
     CFE_EVS_SendEvent(PAYLOADMC_PL_STATUS_EID, CFE_EVS_EventType_INFORMATION,
-                      "PAYLOADMC: payload %s, %u set(s) in RAM",
+                      "PAYLOADMC: payload %s, %lu set(s) in RAM, %u listed",
                       Msg.IsBoot ? "booted" : "status",
-                      (unsigned int)Msg.SetCount);
+                      (unsigned long)Declared, (unsigned int)Msg.SetCount);
+
+    if (Msg.IsBoot)
+    {
+        /* Payload card restarted: its RAM is empty, every open set is gone */
+        for (i = 0; i < PAYLOADMC_SET_TABLE_SIZE; i++)
+        {
+            if (PAYLOADMC_SetIsOpen(&PAYLOADMC_SetTable[i]))
+            {
+                PAYLOADMC_SetSetState(&PAYLOADMC_SetTable[i], PAYLOADMC_SET_LOST);
+                LostCount++;
+            }
+        }
+    }
+    else
+    {
+        /* 1) Sets the payload holds but the OBC does not know as READY:
+         *    the "set ready" message was missed (or the OBC rebooted). */
+        for (j = 0; j < Msg.SetCount; j++)
+        {
+            PAYLOADMC_SetEntry_t *Entry = PAYLOADMC_FindSet(Msg.SetIds[j]);
+
+            PAYLOADMC_SeenSetId(Msg.SetIds[j]);
+
+            if (Entry == NULL)
+            {
+                Entry = PAYLOADMC_AllocSet();
+                if (Entry == NULL)
+                {
+                    CFE_EVS_SendEvent(PAYLOADMC_PL_SET_TABLE_FULL_EID, CFE_EVS_EventType_ERROR,
+                                      "PAYLOADMC: set table full, set %lu not recorded",
+                                      (unsigned long)Msg.SetIds[j]);
+                    PAYLOADMC_AppData.ErrCounter++;
+                    continue;
+                }
+                /* HaveInfo = 0: size/CRC come from the set header over Ethernet (3d) */
+                PAYLOADMC_InitSet(Entry, Msg.SetIds[j], PAYLOADMC_SET_READY);
+                AddedCount++;
+            }
+            else if (Entry->State == PAYLOADMC_SET_REQUESTED || Entry->State == PAYLOADMC_SET_LOST)
+            {
+                PAYLOADMC_SetSetState(Entry, PAYLOADMC_SET_READY);
+                AddedCount++;
+            }
+        }
+
+        /* 2) Sets the OBC thinks are READY but the payload no longer has.
+         *    Skipped if the list is incomplete (see ListComplete above).
+         *    REQUESTED sets are left alone (capture may still be running);
+         *    the Step 4 timeout handles them. */
+        if (ListComplete)
+        {
+            for (i = 0; i < PAYLOADMC_SET_TABLE_SIZE; i++)
+            {
+                PAYLOADMC_SetEntry_t *Entry = &PAYLOADMC_SetTable[i];
+                bool                  Found = false;
+
+                if (Entry->State != PAYLOADMC_SET_READY)
+                {
+                    continue;
+                }
+
+                for (j = 0; j < Msg.SetCount; j++)
+                {
+                    if (Msg.SetIds[j] == Entry->SetId)
+                    {
+                        Found = true;
+                        break;
+                    }
+                }
+
+                if (!Found)
+                {
+                    PAYLOADMC_SetSetState(Entry, PAYLOADMC_SET_LOST);
+                    LostCount++;
+                }
+            }
+        }
+    }
+
+    if (LostCount > 0 || AddedCount > 0)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_PL_SET_UPDATE_EID, CFE_EVS_EventType_INFORMATION,
+                          "PAYLOADMC: set table synced, %lu now READY, %lu marked LOST",
+                          (unsigned long)AddedCount, (unsigned long)LostCount);
+    }
 }
 
-
-/*
-** OBC -> Payload
-*/
+/* ------------------------------------------------------------------ */
+/* OBC -> Payload                                                      */
+/* ------------------------------------------------------------------ */
 
 CFE_Status_t PAYLOADMC_SendToPayload(uint16 CanMsgId, const void *Data, uint8 Len)
 {
@@ -152,20 +429,48 @@ CFE_Status_t PAYLOADMC_SendToPayload(uint16 CanMsgId, const void *Data, uint8 Le
 
 void PAYLOADMC_CaptureSetCmd(void)
 {
-    PayloadIf_Capture_t Msg;
+    PayloadIf_Capture_t   Msg;
+    PAYLOADMC_SetEntry_t *Slot;
+
+    /* Reserve a table slot first: if every slot holds an open set, the
+     * Payload card's RAM is most likely full too, so do not ask for more. */
+    Slot = PAYLOADMC_AllocSet();
+    if (Slot == NULL)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_PL_SET_TABLE_FULL_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC: capture refused, %u sets still open",
+                          (unsigned int)PAYLOADMC_SET_TABLE_SIZE);
+        PAYLOADMC_AppData.ErrCounter++;
+        return;
+    }
 
     Msg.SetId = PAYLOADMC_AppData.NextSetId;
 
     if (PAYLOADMC_SendToPayload(PAYLOAD_IF_MSGID_CAPTURE, &Msg, sizeof(Msg)) != CFE_SUCCESS)
     {
-        /* Not sent: keep the same set ID for the next attempt */
+        /* Not sent: slot stays as it was, same set ID for the next attempt */
         return;
     }
 
-    /* 3c will record this set as "requested" in the OBC's set table */
+    PAYLOADMC_InitSet(Slot, Msg.SetId, PAYLOADMC_SET_REQUESTED);
+
     PAYLOADMC_AppData.NextSetId++;
     PAYLOADMC_AppData.CmdCounter++;
 
     CFE_EVS_SendEvent(PAYLOADMC_PL_CAPTURE_SENT_EID, CFE_EVS_EventType_INFORMATION,
                       "PAYLOADMC: capture set %lu sent to payload", (unsigned long)Msg.SetId);
+}
+
+void PAYLOADMC_StatusQueryCmd(void)
+{
+    /* Empty body; the answer arrives as a status message (0xAF) */
+    if (PAYLOADMC_SendToPayload(PAYLOAD_IF_MSGID_STATUS_QUERY, NULL, 0) != CFE_SUCCESS)
+    {
+        return;
+    }
+
+    PAYLOADMC_AppData.CmdCounter++;
+
+    CFE_EVS_SendEvent(PAYLOADMC_PL_QUERY_SENT_EID, CFE_EVS_EventType_INFORMATION,
+                      "PAYLOADMC: status query sent to payload");
 }
