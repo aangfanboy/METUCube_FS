@@ -224,4 +224,8 @@
 #define PAYLOADMC_PL_CAN_SEND_ERR_EID       214  // OBC -> Payload: CAN request could not be sent to CANIOMC
 #define PAYLOADMC_CMD_ERR_EID               215  // Ground command: unknown code or wrong length
 
+#define PAYLOADMC_PL_SET_UPDATE_EID         106  // Set table: set added / marked LOST (info)
+#define PAYLOADMC_PL_QUERY_SENT_EID         107  // OBC -> Payload: status query sent (info)
+#define PAYLOADMC_PL_SET_TABLE_FULL_EID     216  // Set table full: capture refused / set not recorded
+
 #endif /* PAYLOADMC_EVENTS_H */
