@@ -4,6 +4,7 @@
 #include "canIOMC_app_msg.h"
 #include "cfe_sb_api_typedefs.h" /* CFE_SB_MSGID_WRAP_VALUE */
 #include <string.h>
+#include "payload_if.h"
 
 /*
 ** CAN MessageID -> SB MID listen table.
@@ -14,8 +15,10 @@
 static const CANIOMC_MsgRouteEntry_t CANIOMC_MsgRouteTable[] = {
     /* Payload "take photo" trigger, arrives unprompted on 0xA7 */
     {CANIOMC_PAYLOAD_TAKEPHOTO_MSGID, CFE_SB_MSGID_WRAP_VALUE(CANIOMC_PAYLOAD_TAKEPHOTO_MID)},
-    /* Payload "capture frame" trigger, arrives unprompted on 0xA9 */
-    {CANIOMC_PAYLOAD_CAPTURE_FRAME_MSGID, CFE_SB_MSGID_WRAP_VALUE(CANIOMC_PAYLOAD_CAPTURE_FRAME_MID)},
+    /* Payload -> OBC (payload_if.h): forwarded to PayloadMC */
+    {PAYLOAD_IF_MSGID_SET_READY, CFE_SB_MSGID_WRAP_VALUE(CANIOMC_PAYLOAD_SET_READY_MID)},
+    {PAYLOAD_IF_MSGID_ERROR,     CFE_SB_MSGID_WRAP_VALUE(CANIOMC_PAYLOAD_ERROR_MID)},
+    {PAYLOAD_IF_MSGID_STATUS,    CFE_SB_MSGID_WRAP_VALUE(CANIOMC_PAYLOAD_STATUS_MID)},
     /* COMM->OBC image-transfer control messages -> COMMMC's transfer state machine */
     {CANIOMC_COMM_IMG_REQUEST_MSGID, CFE_SB_MSGID_WRAP_VALUE(CANIOMC_COMM_IMG_REQUEST_MID)},
     {CANIOMC_IMG_XFER_BEGIN_ACK_MSGID, CFE_SB_MSGID_WRAP_VALUE(CANIOMC_IMG_XFER_BEGIN_ACK_MID)},
