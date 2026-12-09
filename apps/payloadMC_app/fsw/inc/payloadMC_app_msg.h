@@ -38,10 +38,6 @@ typedef struct
     CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
 } PAYLOADMC_APP_SendHkCmd_t;
 
-typedef struct
-{
-    CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
-} PAYLOADMC_CaptureSetCmd_t;
 
 /* Number of uint8 telemetry readings reported by the Payload hardware over CAN */
 #define PAYLOADMC_NUM_READINGS  20
