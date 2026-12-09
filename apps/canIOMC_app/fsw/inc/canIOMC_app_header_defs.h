@@ -40,9 +40,9 @@
  * mode. Unicast (ReceiverID = whoever sent 0xA7), unsegmented, empty payload. */
 #define CANIOMC_PAYLOAD_INIT_COMPLETE_MSGID 0xA8
 
-/* Payload "capture frame" trigger: arrives to OBC unprompted (no request), routed by
- * CANIOMC_RouteIncomingCanMsg() straight to PayloadMC's captureFrame handler. Grabs
- * whichever GVSP frame is currently streaming from camera 0 and archives it via DS. */
+/* OBC -> Payload "capture set N" command (PAYLOAD_IF_MSGID_CAPTURE in payload_if.h).
+ * Direction reversed: the Payload card now captures, the OBC only commands it.
+ * The Payload->OBC replies (set ready / error / status) are defined in payload_if.h. */
 #define CANIOMC_PAYLOAD_CAPTURE_FRAME_MSGID 0xA9
 
 /* ------------------------------------------------------------------ */
