@@ -4,6 +4,48 @@
 #include "canIOMC_app_msg.h"
 #include "payloadMC_app_payloadif.h"
 
+/*
+** Ground commands on PAYLOADMC_CMD_MID, selected by the function code
+** in the command header (PAYLOADMC_*_CC in payloadMC_app_msg.h).
+*/
+static void PAYLOADMC_ProcessGroundCmd(const CFE_SB_Buffer_t *SBBufPtr)
+{
+    CFE_MSG_FcnCode_t CommandCode  = 0;
+    CFE_MSG_Size_t    ActualLength = 0;
+
+    CFE_MSG_GetFcnCode(&SBBufPtr->Msg, &CommandCode);
+    CFE_MSG_GetSize(&SBBufPtr->Msg, &ActualLength);
+
+    switch (CommandCode)
+    {
+        case PAYLOADMC_NOOP_CC:
+            CFE_EVS_SendEvent(PAYLOADMC_MSG_RECEIVED_EID, CFE_EVS_EventType_INFORMATION,
+                              "PAYLOADMC: NOOP command received");
+            PAYLOADMC_AppData.CmdCounter++;
+            break;
+
+        case PAYLOADMC_CAPTURE_SET_CC:
+            if (ActualLength != sizeof(PAYLOADMC_CaptureSetCmd_t))
+            {
+                CFE_EVS_SendEvent(PAYLOADMC_CMD_ERR_EID, CFE_EVS_EventType_ERROR,
+                                  "PAYLOADMC: CAPTURE_SET bad length %lu, expected %lu",
+                                  (unsigned long)ActualLength,
+                                  (unsigned long)sizeof(PAYLOADMC_CaptureSetCmd_t));
+                PAYLOADMC_AppData.ErrCounter++;
+                break;
+            }
+            PAYLOADMC_CaptureSetCmd();
+            break;
+
+        default:
+            CFE_EVS_SendEvent(PAYLOADMC_CMD_ERR_EID, CFE_EVS_EventType_ERROR,
+                              "PAYLOADMC: unknown command code %u", (unsigned int)CommandCode);
+            PAYLOADMC_AppData.ErrCounter++;
+            break;
+    }
+}
+
+
 void PAYLOADMC_appTaskPipe(const CFE_SB_Buffer_t *SBBufPtr)
 {
     CFE_SB_MsgId_t MsgId    = CFE_SB_INVALID_MSG_ID;
@@ -13,11 +55,7 @@ void PAYLOADMC_appTaskPipe(const CFE_SB_Buffer_t *SBBufPtr)
     switch (CFE_SB_MsgIdToValue(MsgId))
     {
         case PAYLOADMC_CMD_MID:
-            CFE_EVS_SendEvent(PAYLOADMC_MSG_RECEIVED_EID, CFE_EVS_EventType_INFORMATION,
-                              "PAYLOADMC: Received command packet");
-
-            PAYLOADMC_AppData.CmdCounter++;
-            
+            PAYLOADMC_ProcessGroundCmd(SBBufPtr);
             break;
 
         case PAYLOADMC_SEND_HK_MID:
