@@ -2,6 +2,45 @@
 #define PAYLOADMC_APP_PAYLOADIF_H
 
 #include "cfe.h"
+#include "payloadMC_app_config.h"
+#include "payload_if.h"
+
+/*
+** Set table: the OBC's view of every set it has asked the Payload card for.
+**
+**   FREE ------ "capture" sent ------> REQUESTED
+**   REQUESTED -- "set ready" ---------> READY
+**   READY ----- writer task fetches --> FETCHING   (3d)
+**   FETCHING -- written + "received" -> DONE       (3d)
+**   any open -- payload lost it ------> LOST
+**
+** DONE and LOST entries are kept for reference and reused when the table
+** needs a slot. REQUESTED / READY / FETCHING entries are never overwritten.
+*/
+typedef enum
+{
+    PAYLOADMC_SET_FREE = 0,  /**< \brief Slot unused */
+    PAYLOADMC_SET_REQUESTED, /**< \brief "capture" sent, waiting for "set ready" */
+    PAYLOADMC_SET_READY,     /**< \brief Set is in the Payload card's RAM, not fetched yet */
+    PAYLOADMC_SET_FETCHING,  /**< \brief Writer task is fetching it over Ethernet (3d) */
+    PAYLOADMC_SET_DONE,      /**< \brief Written to DS and "received" sent (3d) */
+    PAYLOADMC_SET_LOST       /**< \brief Payload no longer has it (reboot, RAM full, no camera) */
+} PAYLOADMC_SetState_t;
+
+typedef struct
+{
+    uint32 SetId;
+    uint8  State;                               /**< \brief PAYLOADMC_SetState_t */
+    uint8  OkMask;                              /**< \brief Bit i = camera i captured OK (from "set ready") */
+    uint8  HaveInfo;                            /**< \brief 1 if Size/Crc32 came from a "set ready" message */
+    uint8  Spare;
+    uint32 StateTime;                           /**< \brief CFE time (seconds) of the last state change */
+    uint32 Size[PAYLOAD_IF_NUM_CAMERAS];        /**< \brief Image size per camera, bytes */
+    uint32 Crc32[PAYLOAD_IF_NUM_CAMERAS];       /**< \brief CRC-32 per camera */
+} PAYLOADMC_SetEntry_t;
+
+/** Clear the set table. Called once from PAYLOADMC_appInit(). */
+void PAYLOADMC_SetTableInit(void);
 
 /*
 ** Handlers for Payload -> OBC messages (payload_if.h).
@@ -18,8 +57,6 @@ void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr);
 /** Status / boot notice (0xAF): which sets the Payload card still holds in RAM. */
 void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr);
 
-
-
 /*
 ** OBC -> Payload messages
 */
@@ -35,5 +72,7 @@ CFE_Status_t PAYLOADMC_SendToPayload(uint16 CanMsgId, const void *Data, uint8 Le
 /** Ground command PAYLOADMC_CAPTURE_SET_CC: send "capture set N" with the next set ID. */
 void PAYLOADMC_CaptureSetCmd(void);
 
+/** Ground command PAYLOADMC_STATUS_QUERY_CC: ask the Payload card which sets it holds. */
+void PAYLOADMC_StatusQueryCmd(void);
 
 #endif /* PAYLOADMC_APP_PAYLOADIF_H */
