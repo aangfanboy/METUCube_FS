@@ -51,4 +51,8 @@
  * "Capture" is time critical, so High instead of the HK priority (3). */
 #define PAYLOADMC_PL_CMD_CAN_PRIORITY           0x01
 
+/* Number of sets the OBC tracks (set table in payloadMC_app_payloadif.c).
+ * Same as the most set IDs one Payload status message can report. */
+#define PAYLOADMC_SET_TABLE_SIZE                16
+
 #endif /* PAYLOADMC_CONFIG_H */
