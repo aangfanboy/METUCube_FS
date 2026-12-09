@@ -2,6 +2,7 @@
 #include "payloadMC_app_dispatch.h"
 #include "canIOMC_app_msgids.h"
 #include "canIOMC_app_msg.h"
+#include "payloadMC_app_payloadif.h"
 
 void PAYLOADMC_appTaskPipe(const CFE_SB_Buffer_t *SBBufPtr)
 {
@@ -51,6 +52,17 @@ void PAYLOADMC_appTaskPipe(const CFE_SB_Buffer_t *SBBufPtr)
             PAYLOADMC_captureFrame(TriggerPkt->SenderID, TriggerPkt->Payload, TriggerPkt->PayloadLen);
             break;
         }
+                case CANIOMC_PAYLOAD_SET_READY_MID:
+            PAYLOADMC_HandleSetReady(SBBufPtr);
+            break;
+
+        case CANIOMC_PAYLOAD_ERROR_MID:
+            PAYLOADMC_HandlePayloadError(SBBufPtr);
+            break;
+
+        case CANIOMC_PAYLOAD_STATUS_MID:
+            PAYLOADMC_HandlePayloadStatus(SBBufPtr);
+            break;
 
         default:
             CFE_EVS_SendEvent(PAYLOADMC_UNKNOWN_MSG_ERR_EID, CFE_EVS_EventType_ERROR,
