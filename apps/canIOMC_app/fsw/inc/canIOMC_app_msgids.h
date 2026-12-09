@@ -35,6 +35,10 @@
 #define CANIOMC_IMG_XFER_RESULT_MID    0xDD0  /**< Routed: COMM->OBC transfer result                  */
 #define CANIOMC_SPI_TX_MID             0xDD1  /**< COMMMC->CANIOMC: clock these bytes out over SPI    */
 #define CANIOMC_SPI_TX_DONE_MID        0xDD2  /**< CANIOMC->COMMMC: SPI write completed (idx, status) */
+/* Payload -> OBC messages (see payload_if.h), routed to PayloadMC */
+#define CANIOMC_PAYLOAD_SET_READY_MID  0xDD3  /**< Routed: Payload->OBC "set N ready" (size, CRC) */
+#define CANIOMC_PAYLOAD_ERROR_MID      0xDD4  /**< Routed: Payload->OBC error report             */
+#define CANIOMC_PAYLOAD_STATUS_MID     0xDD5  /**< Routed: Payload->OBC status / boot notice      */
 
 #define CANIOMC_SEND_HK_MID_NAME        "CANIOMC_SEND_C"
 
