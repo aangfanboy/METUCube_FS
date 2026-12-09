@@ -1,6 +1,7 @@
 #include "payloadMC_app.h"
 #include "canIOMC_app_msgids.h"
 #include "payloadMC_gvcp_hal.h"
+#include "payloadMC_app_payloadif.h"
 #include <string.h>
 
 PAYLOADMC_AppData_t         PAYLOADMC_AppData;
@@ -100,6 +101,7 @@ CFE_Status_t PAYLOADMC_appInit(void)
     /* First set ID after boot. Not reset by PAYLOADMC_appResetHkData():
      * set IDs must stay unique while sets are still in the Payload card's RAM. */
     PAYLOADMC_AppData.NextSetId = 1;
+    PAYLOADMC_SetTableInit();
     
     // Subscribe to ground command packets
     status = CFE_SB_Subscribe(CFE_SB_ValueToMsgId(PAYLOADMC_CMD_MID), PAYLOADMC_AppData.CmdPipe);
