@@ -150,6 +150,30 @@ CFE_Status_t PAYLOADMC_appInit(void)
                           "PAYLOADMC App: Error Subscribing to Capture Frame trigger, RC = 0x%08X\n", status);
         return status;
     }
+        /* Subscribe to Payload -> OBC interface messages routed by CANIOMC (payload_if.h) */
+    status = CFE_SB_Subscribe(CFE_SB_ValueToMsgId(CANIOMC_PAYLOAD_SET_READY_MID), PAYLOADMC_AppData.CmdPipe);
+    if (status != CFE_SUCCESS)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_SUBSCRIBE_ERR_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC App: Error Subscribing to Set Ready, RC = 0x%08X\n", status);
+        return status;
+    }
+
+    status = CFE_SB_Subscribe(CFE_SB_ValueToMsgId(CANIOMC_PAYLOAD_ERROR_MID), PAYLOADMC_AppData.CmdPipe);
+    if (status != CFE_SUCCESS)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_SUBSCRIBE_ERR_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC App: Error Subscribing to Payload Error, RC = 0x%08X\n", status);
+        return status;
+    }
+
+    status = CFE_SB_Subscribe(CFE_SB_ValueToMsgId(CANIOMC_PAYLOAD_STATUS_MID), PAYLOADMC_AppData.CmdPipe);
+    if (status != CFE_SUCCESS)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_SUBSCRIBE_ERR_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC App: Error Subscribing to Payload Status, RC = 0x%08X\n", status);
+        return status;
+    }
 
     /* Open the GVCP control socket toward each of the 4 cameras (Init only --
      * the actual take-control register sequence runs when the 0xA7 CAN
