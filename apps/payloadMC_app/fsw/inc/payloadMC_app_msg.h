@@ -51,6 +51,16 @@ typedef struct
     CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
 } PAYLOADMC_CaptureSetCmd_t;
 
+
+#define PAYLOADMC_STATUS_QUERY_CC  2  /**< \brief Send "status query" (0xAE): which sets does the Payload card hold */
+
+/** PAYLOADMC_STATUS_QUERY_CC: no arguments */
+typedef struct
+{
+    CFE_MSG_CommandHeader_t CommandHeader; /**< \brief Command header */
+} PAYLOADMC_StatusQueryCmd_t;
+
+
 /* Number of uint8 telemetry readings reported by the Payload hardware over CAN */
 #define PAYLOADMC_NUM_READINGS  20
 
