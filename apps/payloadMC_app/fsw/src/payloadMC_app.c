@@ -96,7 +96,10 @@ CFE_Status_t PAYLOADMC_appInit(void)
                           "PAYLOADMC App: Error Subscribing to HK, error 0x%08X", (unsigned int)status);
         return status;
     }
-
+        /* First set ID after boot. Not reset by PAYLOADMC_appResetHkData():
+     * set IDs must stay unique while sets are still in the Payload card's RAM. */
+    PAYLOADMC_AppData.NextSetId = 1;
+    
     // Subscribe to ground command packets
     status = CFE_SB_Subscribe(CFE_SB_ValueToMsgId(PAYLOADMC_CMD_MID), PAYLOADMC_AppData.CmdPipe);
     if (status != CFE_SUCCESS)
