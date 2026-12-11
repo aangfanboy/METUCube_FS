@@ -10,8 +10,9 @@
 **
 **   FREE ------ "capture" sent ------> REQUESTED
 **   REQUESTED -- "set ready" ---------> READY
-**   READY ----- writer task fetches --> FETCHING   (3d)
-**   FETCHING -- written + "received" -> DONE       (3d)
+**   READY ----- writer task fetches --> FETCHING
+**   FETCHING -- written + "received" -> DONE
+**   FETCHING -- transfer failed ------> READY      (writer retries later)
 **   any open -- payload lost it ------> LOST
 **
 ** DONE and LOST entries are kept for reference and reused when the table
@@ -22,8 +23,8 @@ typedef enum
     PAYLOADMC_SET_FREE = 0,  /**< \brief Slot unused */
     PAYLOADMC_SET_REQUESTED, /**< \brief "capture" sent, waiting for "set ready" */
     PAYLOADMC_SET_READY,     /**< \brief Set is in the Payload card's RAM, not fetched yet */
-    PAYLOADMC_SET_FETCHING,  /**< \brief Writer task is fetching it over Ethernet (3d) */
-    PAYLOADMC_SET_DONE,      /**< \brief Written to DS and "received" sent (3d) */
+    PAYLOADMC_SET_FETCHING,  /**< \brief Writer task is fetching it over Ethernet */
+    PAYLOADMC_SET_DONE,      /**< \brief Written to DS and "received" sent */
     PAYLOADMC_SET_LOST       /**< \brief Payload no longer has it (reboot, RAM full, no camera) */
 } PAYLOADMC_SetState_t;
 
@@ -39,8 +40,18 @@ typedef struct
     uint32 Crc32[PAYLOAD_IF_NUM_CAMERAS];       /**< \brief CRC-32 per camera */
 } PAYLOADMC_SetEntry_t;
 
-/** Clear the set table. Called once from PAYLOADMC_appInit(). */
-void PAYLOADMC_SetTableInit(void);
+/** Clear the set table and create its mutex. Called once from PAYLOADMC_appInit(). */
+CFE_Status_t PAYLOADMC_SetTableInit(void);
+
+/*
+** Writer task interface (payloadMC_app_writer.c). Both take the table mutex.
+*/
+
+/** Pick the oldest READY set, mark it FETCHING and copy it to *Copy. Returns false if none. */
+bool PAYLOADMC_SetTakeNextReady(PAYLOADMC_SetEntry_t *Copy);
+
+/** Fetch finished: Success -> DONE, otherwise back to READY. No change if no longer FETCHING. */
+void PAYLOADMC_SetFetchDone(uint32 SetId, bool Success);
 
 /*
 ** Handlers for Payload -> OBC messages (payload_if.h).
