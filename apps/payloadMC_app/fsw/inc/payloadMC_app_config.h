@@ -55,4 +55,28 @@
  * Same as the most set IDs one Payload status message can report. */
 #define PAYLOADMC_SET_TABLE_SIZE                16
 
+
+/* Payload card data link (Ethernet, TCP). The Payload card listens on
+ * PAYLOADMC_PL_DATA_PORT, the OBC's writer task connects when it is free. */
+#define PAYLOADMC_PL_IP                         "192.168.1.20" /* placeholder: Payload card IP not fixed yet */
+#define PAYLOADMC_PL_DATA_PORT                  50200
+#define PAYLOADMC_PL_XFER_TIMEOUT_MS            5000   /* connect / each recv gives up after this */
+#define PAYLOADMC_PL_FETCH_MAX_TRIES            3      /* per set: CRC error or broken transfer -> fetch again */
+
+/* Largest image accepted: 1440 x 1080 Mono8 + room for the PGM header */
+#define PAYLOADMC_PL_MAX_IMAGE_BYTES            (1440u * 1080u + 1024u)
+
+/* Writer child task. cFE priority: lower number = higher priority.
+ * PayloadMC main task 50, DS 60, writer 70: DS must be able to drain its
+ * pipe while the writer is feeding it, and the writer never delays the
+ * main task (capture commands, CAN messages). */
+#define PAYLOADMC_WRITER_PRIORITY               70
+#define PAYLOADMC_WRITER_STACK_SIZE             16384
+#define PAYLOADMC_WRITER_IDLE_MS                1000   /* no READY set: look again after this */
+#define PAYLOADMC_WRITER_FAIL_BACKOFF_MS        10000  /* fetch failed: wait before the next set */
+
+/* DS write pacing (same values as the old captureFrame path) */
+#define PAYLOADMC_DS_CHUNK_MAX_RETRIES          20
+#define PAYLOADMC_DS_CHUNK_DELAY_MS             10
+
 #endif /* PAYLOADMC_CONFIG_H */
