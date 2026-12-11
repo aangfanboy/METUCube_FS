@@ -18,9 +18,25 @@
 /* Set table                                                           */
 /* ------------------------------------------------------------------ */
 
-/* Only the PayloadMC main task touches this table for now. When the writer
- * child task is added (3d) every access must go through a mutex. */
+/* Two tasks use this table: the PayloadMC main task (CAN messages, ground
+ * commands) and the writer child task (payloadMC_app_writer.c). Every access
+ * goes through PAYLOADMC_SetTableMutex. Lock only around table work, never
+ * around a TCP transfer or a DS write. */
 static PAYLOADMC_SetEntry_t PAYLOADMC_SetTable[PAYLOADMC_SET_TABLE_SIZE];
+static osal_id_t            PAYLOADMC_SetTableMutex;
+
+static void PAYLOADMC_SetTableLock(void)
+{
+    OS_MutSemTake(PAYLOADMC_SetTableMutex);
+}
+
+static void PAYLOADMC_SetTableUnlock(void)
+{
+    OS_MutSemGive(PAYLOADMC_SetTableMutex);
+}
+
+static void PAYLOADMC_SetReadyLocked(const PayloadIf_SetReady_t *MsgPtr);
+static void PAYLOADMC_CaptureSetLocked(void);
 
 static const char *PAYLOADMC_SetStateName(uint8 State)
 {
@@ -109,9 +125,72 @@ static void PAYLOADMC_SeenSetId(uint32 SetId)
     }
 }
 
-void PAYLOADMC_SetTableInit(void)
+CFE_Status_t PAYLOADMC_SetTableInit(void)
 {
+    int32 OsStatus;
+
     memset(PAYLOADMC_SetTable, 0, sizeof(PAYLOADMC_SetTable));
+
+    OsStatus = OS_MutSemCreate(&PAYLOADMC_SetTableMutex, "PL_SETTBL", 0);
+    if (OsStatus != OS_SUCCESS)
+    {
+        CFE_EVS_SendEvent(PAYLOADMC_WRITER_INIT_ERR_EID, CFE_EVS_EventType_ERROR,
+                          "PAYLOADMC: set table mutex create failed, RC=%ld", (long)OsStatus);
+        return CFE_STATUS_EXTERNAL_RESOURCE_FAIL;
+    }
+
+    return CFE_SUCCESS;
+}
+
+/*
+** Writer task interface
+*/
+
+bool PAYLOADMC_SetTakeNextReady(PAYLOADMC_SetEntry_t *Copy)
+{
+    PAYLOADMC_SetEntry_t *Pick = NULL;
+    uint32                i;
+
+    PAYLOADMC_SetTableLock();
+
+    /* Oldest READY set first */
+    for (i = 0; i < PAYLOADMC_SET_TABLE_SIZE; i++)
+    {
+        PAYLOADMC_SetEntry_t *Entry = &PAYLOADMC_SetTable[i];
+
+        if (Entry->State == PAYLOADMC_SET_READY && (Pick == NULL || Entry->StateTime < Pick->StateTime))
+        {
+            Pick = Entry;
+        }
+    }
+
+    if (Pick != NULL)
+    {
+        PAYLOADMC_SetSetState(Pick, PAYLOADMC_SET_FETCHING);
+        *Copy = *Pick;
+    }
+
+    PAYLOADMC_SetTableUnlock();
+
+    return (Pick != NULL);
+}
+
+void PAYLOADMC_SetFetchDone(uint32 SetId, bool Success)
+{
+    PAYLOADMC_SetEntry_t *Entry;
+
+    PAYLOADMC_SetTableLock();
+
+    Entry = PAYLOADMC_FindSet(SetId);
+
+    /* If the main task marked it LOST meanwhile (payload error / reboot),
+     * leave it as it is. */
+    if (Entry != NULL && Entry->State == PAYLOADMC_SET_FETCHING)
+    {
+        PAYLOADMC_SetSetState(Entry, Success ? PAYLOADMC_SET_DONE : PAYLOADMC_SET_READY);
+    }
+
+    PAYLOADMC_SetTableUnlock();
 }
 
 /* ------------------------------------------------------------------ */
@@ -122,7 +201,6 @@ void PAYLOADMC_HandleSetReady(const CFE_SB_Buffer_t *SBBufPtr)
 {
     const CANIOMC_RouteTriggerPkt_t *Pkt = (const CANIOMC_RouteTriggerPkt_t *)SBBufPtr;
     PayloadIf_SetReady_t             Msg;
-    PAYLOADMC_SetEntry_t            *Entry;
 
     if (Pkt->PayloadLen < sizeof(Msg))
     {
@@ -137,13 +215,25 @@ void PAYLOADMC_HandleSetReady(const CFE_SB_Buffer_t *SBBufPtr)
 
     /* Any message from the Payload card proves it is alive */
     PAYLOADMC_AppData.PayloadMissCount = 0;
-    PAYLOADMC_SeenSetId(Msg.SetId);
 
     CFE_EVS_SendEvent(PAYLOADMC_PL_SET_READY_EID, CFE_EVS_EventType_INFORMATION,
                       "PAYLOADMC: set %lu ready, mask=0x%X, size=%lu/%lu/%lu/%lu",
                       (unsigned long)Msg.SetId, (unsigned int)Msg.OkMask,
                       (unsigned long)Msg.Size[0], (unsigned long)Msg.Size[1],
                       (unsigned long)Msg.Size[2], (unsigned long)Msg.Size[3]);
+
+    PAYLOADMC_SetTableLock();
+    PAYLOADMC_SetReadyLocked(&Msg);
+    PAYLOADMC_SetTableUnlock();
+}
+
+/* Table part of PAYLOADMC_HandleSetReady(); caller holds the table mutex */
+static void PAYLOADMC_SetReadyLocked(const PayloadIf_SetReady_t *MsgPtr)
+{
+    PayloadIf_SetReady_t  Msg = *MsgPtr;
+    PAYLOADMC_SetEntry_t *Entry;
+
+    PAYLOADMC_SeenSetId(Msg.SetId);
 
     Entry = PAYLOADMC_FindSet(Msg.SetId);
 
@@ -185,7 +275,7 @@ void PAYLOADMC_HandleSetReady(const CFE_SB_Buffer_t *SBBufPtr)
 
     if (Msg.OkMask == 0)
     {
-        /* Kept as READY: the writer task (3d) sends "received" without fetching,
+        /* Kept as READY: the writer task sends "received" without fetching,
          * so the Payload card frees the slot. */
         CFE_EVS_SendEvent(PAYLOADMC_PL_ERROR_EID, CFE_EVS_EventType_ERROR,
                           "PAYLOADMC: set %lu ready but no camera captured", (unsigned long)Msg.SetId);
@@ -196,7 +286,7 @@ void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr)
 {
     const CANIOMC_RouteTriggerPkt_t *Pkt = (const CANIOMC_RouteTriggerPkt_t *)SBBufPtr;
     PayloadIf_Error_t                Msg;
-    PAYLOADMC_SetEntry_t            *Entry;
+    PAYLOADMC_SetEntry_t            *Entry = NULL;
 
     if (Pkt->PayloadLen < sizeof(Msg))
     {
@@ -215,13 +305,11 @@ void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr)
                       "PAYLOADMC: payload error 0x%02X for set %lu",
                       (unsigned int)Msg.ErrorCode, (unsigned long)Msg.SetId);
 
-    Entry = PAYLOADMC_FindSet(Msg.SetId);
-    if (Entry == NULL)
-    {
-        return;
-    }
+    PAYLOADMC_SetTableLock();
 
-    switch (Msg.ErrorCode)
+    Entry = PAYLOADMC_FindSet(Msg.SetId);
+
+    switch ((Entry != NULL) ? Msg.ErrorCode : 0)
     {
         case PAYLOAD_IF_ERR_RAM_FULL:      /* capture refused, nothing was stored */
         case PAYLOAD_IF_ERR_NO_CAMERA:     /* capture failed on every camera      */
@@ -236,10 +324,12 @@ void PAYLOADMC_HandlePayloadError(const CFE_SB_Buffer_t *SBBufPtr)
 
         case PAYLOAD_IF_ERR_XFER_FAILED:
             /* Set is still on the Payload card: state unchanged.
-             * The writer task (3d) and Step 4 decide whether to retry. */
+             * The writer task retries it (PAYLOADMC_PL_FETCH_MAX_TRIES). */
         default:
             break;
     }
+
+    PAYLOADMC_SetTableUnlock();
 }
 
 void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
@@ -291,6 +381,8 @@ void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
                       Msg.IsBoot ? "booted" : "status",
                       (unsigned long)Declared, (unsigned int)Msg.SetCount);
 
+    PAYLOADMC_SetTableLock();
+
     if (Msg.IsBoot)
     {
         /* Payload card restarted: its RAM is empty, every open set is gone */
@@ -324,7 +416,7 @@ void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
                     PAYLOADMC_AppData.ErrCounter++;
                     continue;
                 }
-                /* HaveInfo = 0: size/CRC come from the set header over Ethernet (3d) */
+                /* HaveInfo = 0: size/CRC come from the set header over Ethernet */
                 PAYLOADMC_InitSet(Entry, Msg.SetIds[j], PAYLOADMC_SET_READY);
                 AddedCount++;
             }
@@ -368,6 +460,8 @@ void PAYLOADMC_HandlePayloadStatus(const CFE_SB_Buffer_t *SBBufPtr)
             }
         }
     }
+
+    PAYLOADMC_SetTableUnlock();
 
     if (LostCount > 0 || AddedCount > 0)
     {
@@ -428,6 +522,14 @@ CFE_Status_t PAYLOADMC_SendToPayload(uint16 CanMsgId, const void *Data, uint8 Le
 }
 
 void PAYLOADMC_CaptureSetCmd(void)
+{
+    PAYLOADMC_SetTableLock();
+    PAYLOADMC_CaptureSetLocked();
+    PAYLOADMC_SetTableUnlock();
+}
+
+/* Body of PAYLOADMC_CaptureSetCmd(); caller holds the table mutex */
+static void PAYLOADMC_CaptureSetLocked(void)
 {
     PayloadIf_Capture_t   Msg;
     PAYLOADMC_SetEntry_t *Slot;
