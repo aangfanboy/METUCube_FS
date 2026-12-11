@@ -5,6 +5,7 @@ set(APP_SRC_FILES
   fsw/src/payloadMC_app_cmds.c
   fsw/src/payloadMC_app_dispatch.c
   fsw/src/payloadMC_app_payloadif.c
+  fsw/src/payloadMC_app_writer.c
   platform/gvcp_udp/payloadMC_gvcp_hal_udp.c
 )
 
